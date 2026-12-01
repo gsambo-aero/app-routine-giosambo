@@ -87,6 +87,17 @@
         <div id="giornata-elenco" class="giornata-elenco"></div>
       </div>
 
+      <!-- Diario: le note di oggi, dette a voce o scritte; vanno anche ad Aces -->
+      <div class="card">
+        <div class="hero-testa">
+          <span class="etichetta">Diario</span>
+          <button type="button" id="btn-mio-diario-tutto" class="hero-link">Tutto il diario &rsaquo;</button>
+        </div>
+        <div id="mio-diario-oggi" class="diario-elenco"></div>
+        <p id="mio-diario-vuoto" class="testo-sec">Ancora niente oggi: racconta la giornata a voce o scrivila qui.</p>
+        <button type="button" id="btn-mio-diario-scrivi" class="btn-secondario">Scrivi nel diario</button>
+      </div>
+
       <!-- Frase del giorno -->
       <figure id="citazione-card" class="card citazione">
         <blockquote id="citazione-testo" class="citazione-testo"></blockquote>
@@ -735,6 +746,32 @@
       <p id="diario-vuoto" class="nota" hidden>Ancora nessuna uscita.</p>
       <button type="button" id="btn-diario-chiudi" class="btn-testo">Chiudi</button>
     </div>
+  </div>
+
+  <!-- Diario: tutte le note, per giorno -->
+  <div id="velo-mio-diario" class="velo" hidden>
+    <div class="foglio">
+      <h3>Diario</h3>
+      <span class="testo-sec">Le note vanno anche ad Aces, nel diario del PC. Tocca una nota per correggerla.</span>
+      <div id="mio-diario-elenco" class="diario-elenco"></div>
+      <p id="mio-diario-elenco-vuoto" class="nota" hidden>Ancora nessuna nota.</p>
+      <button type="button" id="btn-mio-diario-chiudi" class="btn-testo">Chiudi</button>
+    </div>
+  </div>
+
+  <!-- Diario: scrivi o correggi una nota -->
+  <div id="velo-nota-diario" class="velo" hidden>
+    <form id="form-nota-diario" class="foglio">
+      <h3 id="nota-diario-titolo">Nuova nota</h3>
+      <label class="campo">
+        <span>Testo</span>
+        <textarea id="nota-diario-testo" rows="8" maxlength="5000" placeholder="Com'è andata oggi? Puoi anche dettare con il microfono della tastiera."></textarea>
+      </label>
+      <p id="nota-diario-esito" class="esito esito-errore"></p>
+      <button type="submit" class="btn-primario">Salva</button>
+      <button type="button" id="btn-nota-diario-elimina" class="btn-secondario btn-rosso" hidden>Elimina</button>
+      <button type="button" id="btn-nota-diario-chiudi" class="btn-testo">Annulla</button>
+    </form>
   </div>
 
   <!-- Pannello sveglia (si apre dalla scheda Oggi) -->

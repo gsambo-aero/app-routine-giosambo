@@ -1523,3 +1523,14 @@ main {
   color: var(--testo-secondario);
 }
 .zone-legenda .prevalente { color: var(--testo); }
+
+/* ---------- Oggi: diario ---------- */
+.nota-diario-testo {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+}
+.diario-giorno { display: block; margin-top: 14px; }
+.diario-giorno:first-child { margin-top: 0; }

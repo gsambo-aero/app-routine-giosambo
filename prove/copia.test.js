@@ -26,7 +26,7 @@ test('creaBackup mette gli elenchi dei dati con app e versione di oggi', async (
   assert.equal(b.app, 'routine-giosambo');
   assert.equal(b.versione, 1);
   assert.equal(b.esportatoIl, '2026-12-01T10:00:00.000Z');
-  assert.deepEqual(Object.keys(b.dati).sort(), ['agenda', 'allenamenti', 'diarioPesca', 'eliminati', 'spese', 'svegliePreferite']);
+  assert.deepEqual(Object.keys(b.dati).sort(), ['agenda', 'allenamenti', 'diario', 'diarioPesca', 'eliminati', 'spese', 'svegliePreferite']);
   assert.equal(b.dati.spese[0].id, SPESA.id);
   assert.equal(b.dati.agenda[0].titolo, 'Dentista');
   assert.equal(b.dati.diarioPesca[0].condizioni.indiceSpigola, 62);

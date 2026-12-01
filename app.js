@@ -22,7 +22,7 @@ function scriviJSON(chiave, valore) {
 // Gli elenchi che finiscono nel backup (ognuno deve stare anche in creaBackup, sezione Backup).
 // Quando uno cambia, dopo qualche secondo parte la copia automatica verso il repository dei dati.
 // Più cambiamenti di fila partono in un solo invio.
-const CHIAVI_DATI = ['allenamenti', 'svegliePreferite', 'spese', 'agenda', 'diarioPesca', 'eliminati'];
+const CHIAVI_DATI = ['allenamenti', 'svegliePreferite', 'spese', 'agenda', 'diarioPesca', 'diario', 'eliminati'];
 const ATTESA_COPIA_MS = 5000;
 let timerCopia = null;
 
@@ -37,7 +37,7 @@ function segnalaCambioDati() {
 // Cosi ogni percorso (a mano, voce, Hevy, annulla, importazione) e coperto in un punto solo.
 const CHIAVE_ELIMINATI = 'eliminati'; // [{ tipo, id, il }]
 const GIORNI_ELIMINATI = 180;
-const TIPI_ELIMINATI = ['spese', 'agenda', 'allenamenti', 'diarioPesca'];
+const TIPI_ELIMINATI = ['spese', 'agenda', 'allenamenti', 'diarioPesca', 'diario'];
 
 function registraCambiamenti(chiave, nuovo) {
   const vecchio = leggiJSON(chiave, []);
@@ -2884,6 +2884,137 @@ mostraSottoschedaSpese('mese');
 
 
 // ===================================================
+// Diario: note della giornata, dette a voce o scritte (riquadro in Oggi)
+// ===================================================
+// Le note vanno ad Aces con la copia automatica, nel diario del PC.
+
+const CHIAVE_DIARIO = 'diario'; // [{ id, quando, testo, fonte: 'voce' | 'mano', modificatoIl }]
+const MAX_TESTO_DIARIO = 5000;
+
+const veloMioDiario = document.getElementById('velo-mio-diario');
+const veloNotaDiario = document.getElementById('velo-nota-diario');
+const formNotaDiario = document.getElementById('form-nota-diario');
+const campoNotaDiario = document.getElementById('nota-diario-testo');
+const esitoNotaDiario = document.getElementById('nota-diario-esito');
+let notaInModifica = null;
+
+function leggiDiario() {
+  return leggiJSON(CHIAVE_DIARIO, []).filter(n => n && n.id && typeof n.testo === 'string' && n.quando);
+}
+
+function accorcia(testo, massimo) {
+  return testo.length > massimo ? testo.slice(0, massimo - 1).trimEnd() + '…' : testo;
+}
+
+// Una riga del diario: inizio del testo e, sotto, ora e provenienza; il tocco apre la nota
+function rigaDiario(nota) {
+  const riga = document.createElement('button');
+  riga.type = 'button';
+  riga.className = 'diario-riga';
+  const testo = document.createElement('div');
+  testo.className = 'voce-titolo nota-diario-testo';
+  testo.textContent = accorcia(nota.testo, 300);
+  const sotto = document.createElement('div');
+  sotto.className = 'voce-sotto';
+  sotto.textContent = formattaOra(nota.quando) + ' · ' + (nota.fonte === 'voce' ? 'a voce' : 'scritta');
+  riga.append(testo, sotto);
+  riga.addEventListener('click', () => apriNotaDiario(nota));
+  return riga;
+}
+
+function mostraDiarioOggi() {
+  const oggi = giornoISO(new Date());
+  const note = leggiDiario()
+    .filter(n => giornoISO(new Date(n.quando)) === oggi)
+    .sort((a, b) => a.quando.localeCompare(b.quando));
+  const elenco = document.getElementById('mio-diario-oggi');
+  elenco.innerHTML = '';
+  note.forEach(n => elenco.append(rigaDiario(n)));
+  document.getElementById('mio-diario-vuoto').hidden = note.length > 0;
+}
+
+// Tutto il diario, per giorno, dal più recente
+function mostraTuttoIlDiario() {
+  const note = leggiDiario().sort((a, b) => b.quando.localeCompare(a.quando));
+  const elenco = document.getElementById('mio-diario-elenco');
+  elenco.innerHTML = '';
+  let giorno = null;
+  note.forEach(n => {
+    const suo = giornoISO(new Date(n.quando));
+    if (suo !== giorno) {
+      giorno = suo;
+      const titolo = document.createElement('span');
+      titolo.className = 'etichetta diario-giorno';
+      titolo.textContent = etichettaGiorno(suo);
+      elenco.append(titolo);
+    }
+    elenco.append(rigaDiario(n));
+  });
+  document.getElementById('mio-diario-elenco-vuoto').hidden = note.length > 0;
+}
+
+function apriNotaDiario(nota) {
+  notaInModifica = nota || null;
+  document.getElementById('nota-diario-titolo').textContent = nota ? 'Nota del diario' : 'Nuova nota';
+  campoNotaDiario.value = nota ? nota.testo : '';
+  esitoNotaDiario.textContent = '';
+  document.getElementById('btn-nota-diario-elimina').hidden = !nota;
+  veloMioDiario.hidden = true;
+  veloNotaDiario.hidden = false;
+  if (!nota) campoNotaDiario.focus();
+}
+
+function chiudiNotaDiario() {
+  veloNotaDiario.hidden = true;
+  notaInModifica = null;
+}
+
+function aggiornaDiario() {
+  mostraDiarioOggi();
+  if (!veloMioDiario.hidden) mostraTuttoIlDiario();
+}
+
+formNotaDiario.addEventListener('submit', evento => {
+  evento.preventDefault();
+  const testo = campoNotaDiario.value.trim().slice(0, MAX_TESTO_DIARIO);
+  if (!testo) {
+    esitoNotaDiario.textContent = 'Scrivi qualcosa prima di salvare.';
+    return;
+  }
+  const note = leggiDiario();
+  if (notaInModifica) {
+    const id = notaInModifica.id;
+    scriviJSON(CHIAVE_DIARIO, note.map(n => (n.id === id ? Object.assign({}, n, { testo }) : n)));
+  } else {
+    scriviJSON(CHIAVE_DIARIO, note.concat({ id: Date.now().toString(), quando: new Date().toISOString(), testo, fonte: 'mano' }));
+  }
+  chiudiNotaDiario();
+  aggiornaDiario();
+});
+
+document.getElementById('btn-nota-diario-elimina').addEventListener('click', () => {
+  if (!notaInModifica) return;
+  if (!confirm('Eliminare questa nota del diario?')) return;
+  const id = notaInModifica.id;
+  scriviJSON(CHIAVE_DIARIO, leggiDiario().filter(n => n.id !== id));
+  chiudiNotaDiario();
+  aggiornaDiario();
+});
+
+document.getElementById('btn-nota-diario-chiudi').addEventListener('click', chiudiNotaDiario);
+veloNotaDiario.addEventListener('click', evento => { if (evento.target === veloNotaDiario) chiudiNotaDiario(); });
+document.getElementById('btn-mio-diario-scrivi').addEventListener('click', () => apriNotaDiario(null));
+document.getElementById('btn-mio-diario-tutto').addEventListener('click', () => {
+  mostraTuttoIlDiario();
+  veloMioDiario.hidden = false;
+});
+document.getElementById('btn-mio-diario-chiudi').addEventListener('click', () => { veloMioDiario.hidden = true; });
+veloMioDiario.addEventListener('click', evento => { if (evento.target === veloMioDiario) veloMioDiario.hidden = true; });
+
+mostraDiarioOggi();
+
+
+// ===================================================
 // Backup: esporta e importa (scheda Impostazioni)
 // ===================================================
 
@@ -2914,6 +3045,7 @@ function creaBackup(adesso) {
       spese: leggiSpese(),
       agenda: leggiAgenda(),
       diarioPesca: leggiJSON('diarioPesca', []),
+      diario: leggiDiario(),
       eliminati: leggiJSON(CHIAVE_ELIMINATI, [])
     }
   };
@@ -3311,18 +3443,27 @@ function importaDaBackup(backup) {
     u && u.id && u.spot && u.inizio && !idUscite.has(u.id) && vivo('diarioPesca', u)
   );
 
+  // Diario: stesso criterio
+  const note = leggiDiario();
+  const idNote = new Set(note.map(n => n.id));
+  const nuoveNote = elenco('diario').filter(n =>
+    n && n.id && typeof n.testo === 'string' && n.quando && !idNote.has(n.id) && vivo('diario', n)
+  );
+
   const unisciEliminati = () => {
     if (nuoviEliminati.length) scriviJSON(CHIAVE_ELIMINATI, eliminatiQui.concat(nuoviEliminati));
   };
 
-  if (nuoviAll.length === 0 && nuovePref.length === 0 && nuoveSpese.length === 0 && nuoveVoci.length === 0 && nuoveUscite.length === 0) {
+  const nuovi = nuoviAll.length + nuovePref.length + nuoveSpese.length + nuoveVoci.length + nuoveUscite.length + nuoveNote.length;
+  if (nuovi === 0) {
     unisciEliminati();
     return 'Niente di nuovo nel backup.';
   }
 
   const domanda = 'Importare dal backup del ' + formattaData(backup.esportatoIl) + ': ' +
     nuoviAll.length + ' allenamenti, ' + nuovePref.length + ' sveglie preferite, ' +
-    nuoveSpese.length + ' spese, ' + nuoveVoci.length + ' voci di agenda e ' + nuoveUscite.length + ' uscite di pesca?';
+    nuoveSpese.length + ' spese, ' + nuoveVoci.length + ' voci di agenda, ' + nuoveUscite.length + ' uscite di pesca e ' +
+    nuoveNote.length + ' note di diario?';
   if (!confirm(domanda)) return null;
 
   unisciEliminati();
@@ -3331,13 +3472,16 @@ function importaDaBackup(backup) {
   scriviJSON(CHIAVE_SPESE, spese.concat(nuoveSpese));
   scriviJSON(CHIAVE_AGENDA, agenda.concat(nuoveVoci));
   scriviJSON('diarioPesca', diarioPesca.concat(nuoveUscite));
+  scriviJSON(CHIAVE_DIARIO, note.concat(nuoveNote));
   aggiornaPalestra();
   mostraPreferite();
   mostraSpese();
   aggiornaAgenda();
+  aggiornaDiario();
   return 'Importati ' + nuoviAll.length + ' allenamenti, ' +
     nuovePref.length + ' preferite, ' + nuoveSpese.length + ' spese, ' +
-    nuoveVoci.length + ' voci di agenda e ' + nuoveUscite.length + ' uscite di pesca.';
+    nuoveVoci.length + ' voci di agenda, ' + nuoveUscite.length + ' uscite di pesca e ' +
+    nuoveNote.length + ' note di diario.';
 }
 
 campoFileBackup.addEventListener('change', async () => {
@@ -3570,6 +3714,21 @@ function applicaNotaArrivata(dato) {
   return { tipo: 'rivedere', id: voce.id, testo: 'Da rivedere: ' + voce.titolo };
 }
 
+// Nota di diario: si salva così come Claude l'ha trascritta, senza indovinare niente.
+// Un altro giorno vale alle 12 di quel giorno, come per le spese.
+function applicaDiarioArrivato(dato) {
+  const testo = (dato.testo || '').toString().trim();
+  if (!testo) return null;
+  const nota = {
+    id: nuovoIdVoce(),
+    quando: momentoSpesa(dato).toISOString(),
+    testo: testo.slice(0, MAX_TESTO_DIARIO),
+    fonte: 'voce'
+  };
+  scriviJSON(CHIAVE_DIARIO, leggiDiario().concat(nota));
+  return { tipo: 'diario', id: nota.id, testo: 'Diario: ' + accorcia(testo, 60) };
+}
+
 // "Segna fatto ...": prima il titolo identico, poi uno che lo contiene
 function applicaFattoArrivato(dato) {
   const cercato = normalizzaTitolo(dato.titolo || dato.testo);
@@ -3590,24 +3749,33 @@ function applicaFattoArrivato(dato) {
 
 // "Annulla ...": vale per cio che era arrivato PRIMA di questo vocale
 function applicaAnnullaArrivato(dato) {
-  const cosa = dato.cosa === 'spesa' || dato.cosa === 'impegno' ? dato.cosa : 'tutto';
+  const cosa = ['spesa', 'impegno', 'diario'].includes(dato.cosa) ? dato.cosa : 'tutto';
 
-  if (cosa === 'spesa' || cosa === 'impegno') {
-    const elenco = cosa === 'spesa' ? leggiSpese() : leggiAgenda();
+  if (cosa !== 'tutto') {
+    const fonti = {
+      spesa: { leggi: leggiSpese, chiave: CHIAVE_SPESE, nessuno: 'nessuna spesa arrivata dalla voce' },
+      impegno: { leggi: leggiAgenda, chiave: CHIAVE_AGENDA, nessuno: 'nessun impegno arrivato dalla voce' },
+      diario: { leggi: leggiDiario, chiave: CHIAVE_DIARIO, nessuno: 'nessuna nota di diario arrivata dalla voce' }
+    };
+    const fonte = fonti[cosa];
+    const elenco = fonte.leggi();
     let i = elenco.length - 1;
     while (i >= 0 && elenco[i].fonte !== 'voce') i -= 1;
     if (i < 0) {
-      registra('errore', 'voce', 'Niente da annullare: nessun' + (cosa === 'spesa' ? 'a spesa' : ' impegno') + ' arrivato dalla voce.');
+      registra('errore', 'voce', 'Niente da annullare: ' + fonte.nessuno + '.');
       return null;
     }
     const [tolto] = elenco.splice(i, 1);
-    scriviJSON(cosa === 'spesa' ? CHIAVE_SPESE : CHIAVE_AGENDA, elenco);
-    return {
-      tipo: 'annullato',
-      testo: cosa === 'spesa'
-        ? 'Annullata la spesa ' + euroTesto(tolto.importoCent) + ' €, ' + (CATEGORIA[tolto.categoria] ? CATEGORIA[tolto.categoria].nome.toLowerCase() : tolto.categoria)
-        : 'Annullato l’impegno: ' + tolto.titolo
-    };
+    scriviJSON(fonte.chiave, elenco);
+    let testo;
+    if (cosa === 'spesa') {
+      testo = 'Annullata la spesa ' + euroTesto(tolto.importoCent) + ' €, ' + (CATEGORIA[tolto.categoria] ? CATEGORIA[tolto.categoria].nome.toLowerCase() : tolto.categoria);
+    } else if (cosa === 'impegno') {
+      testo = 'Annullato l’impegno: ' + tolto.titolo;
+    } else {
+      testo = 'Annullata la nota di diario: ' + accorcia(tolto.testo, 60);
+    }
+    return { tipo: 'annullato', testo };
   }
 
   const ultimo = leggiJSON(CHIAVE_ULTIMO_VOCALE, null);
@@ -3621,6 +3789,7 @@ function applicaAnnullaArrivato(dato) {
   scriviJSON(CHIAVE_AGENDA, leggiAgenda()
     .filter(v => !creati.has(v.id))
     .map(v => (fatti.has(v.id) ? Object.assign({}, v, { fatto: false, fattoIl: null }) : v)));
+  scriviJSON(CHIAVE_DIARIO, leggiDiario().filter(n => !creati.has(n.id)));
   localStorage.removeItem(CHIAVE_ULTIMO_VOCALE);
   return { tipo: 'annullato', testo: 'Annullato l’ultimo vocale (' + (creati.size + fatti.size) + ' voci).' };
 }
@@ -3632,6 +3801,7 @@ function applicaAzione(azione) {
   if (azione.tipo === 'fatto') return applicaFattoArrivato(azione);
   if (azione.tipo === 'annulla') return applicaAnnullaArrivato(azione);
   if (azione.tipo === 'nota') return applicaNotaArrivata(azione);
+  if (azione.tipo === 'diario') return applicaDiarioArrivato(azione);
   return null;
 }
 
@@ -3660,7 +3830,7 @@ function applicaArrivo(dato) {
   });
 
   // Memoria dell'ultimo vocale, per "annulla tutto"
-  const creati = risultati.filter(r => r.tipo === 'spesa' || r.tipo === 'impegno' || r.tipo === 'rivedere').map(r => r.id);
+  const creati = risultati.filter(r => ['spesa', 'impegno', 'rivedere', 'diario'].includes(r.tipo)).map(r => r.id);
   const fatti = risultati.filter(r => r.tipo === 'fatto').map(r => r.id);
   if (creati.length || fatti.length) {
     scriviJSON(CHIAVE_ULTIMO_VOCALE, { quando: new Date().toISOString(), creati, fatti });
@@ -3677,7 +3847,8 @@ function mostraArrivi(conteggi) {
     ['impegno', ' impegno', ' impegni'],
     ['fatto', ' segnato fatto', ' segnati fatti'],
     ['annullato', ' annullato', ' annullati'],
-    ['rivedere', ' da rivedere', ' da rivedere']
+    ['rivedere', ' da rivedere', ' da rivedere'],
+    ['diario', ' nota di diario', ' note di diario']
   ];
   const parti = voci.filter(([k]) => conteggi[k]).map(([k, uno, tanti]) => conteggi[k] + (conteggi[k] === 1 ? uno : tanti));
   if (!parti.length) return;
@@ -3742,6 +3913,7 @@ async function leggiCasella(manuale) {
     scriviJSON(CHIAVE_ARRIVI_FATTI, fatti.slice(-100));
     aggiornaAgenda();
     mostraSpese();
+    aggiornaDiario();
     mostraArrivi(conteggi);
 
     if (manuale) {
@@ -3835,6 +4007,7 @@ document.addEventListener('visibilitychange', () => {
   aggiornaMeteo();
   mostraGiornata();
   mostraCitazione();
+  mostraDiarioOggi();
   segnalaCambioDati();
   mostraStatoCopia();
   mostraPromemoriaBackup();
