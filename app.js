@@ -13,21 +13,57 @@ function leggiJSON(chiave, predefinito) {
 }
 
 function scriviJSON(chiave, valore) {
+  if (TIPI_ELIMINATI.includes(chiave) && Array.isArray(valore)) registraCambiamenti(chiave, valore);
   localStorage.setItem(chiave, JSON.stringify(valore));
   if (CHIAVI_DATI.includes(chiave)) segnalaCambioDati();
 }
 
 // ---------- Copia automatica: segnale di dati cambiati ----------
-// Gli elenchi che finiscono nel backup. Quando uno cambia, dopo qualche secondo
-// parte la copia automatica verso il repository dei dati (vedi la sezione Backup).
+// Gli elenchi che finiscono nel backup (ognuno deve stare anche in creaBackup, sezione Backup).
+// Quando uno cambia, dopo qualche secondo parte la copia automatica verso il repository dei dati.
 // Più cambiamenti di fila partono in un solo invio.
-const CHIAVI_DATI = ['allenamenti', 'svegliePreferite', 'spese', 'agenda', 'diarioPesca'];
+const CHIAVI_DATI = ['allenamenti', 'svegliePreferite', 'spese', 'agenda', 'diarioPesca', 'eliminati'];
 const ATTESA_COPIA_MS = 5000;
 let timerCopia = null;
 
 function segnalaCambioDati() {
   clearTimeout(timerCopia);
   timerCopia = setTimeout(() => { inviaCopiaAutomatica(false); }, ATTESA_COPIA_MS);
+}
+
+// ---------- Modifiche e cancellazioni (per Aces) ----------
+// Quando si scrive uno di questi elenchi, il vecchio si confronta con il nuovo: i record nuovi
+// o cambiati ricevono modificatoIl, quelli spariti finiscono in "eliminati" (tenuti 180 giorni).
+// Cosi ogni percorso (a mano, voce, Hevy, annulla, importazione) e coperto in un punto solo.
+const CHIAVE_ELIMINATI = 'eliminati'; // [{ tipo, id, il }]
+const GIORNI_ELIMINATI = 180;
+const TIPI_ELIMINATI = ['spese', 'agenda', 'allenamenti', 'diarioPesca'];
+
+function registraCambiamenti(chiave, nuovo) {
+  const vecchio = leggiJSON(chiave, []);
+  const firma = r => JSON.stringify(Object.assign({}, r, { modificatoIl: undefined }));
+  const prima = new Map((Array.isArray(vecchio) ? vecchio : []).filter(r => r && r.id).map(r => [String(r.id), firma(r)]));
+  const adesso = new Date().toISOString();
+  const presenti = new Set();
+  nuovo.forEach(r => {
+    if (!r || !r.id) return;
+    const id = String(r.id);
+    presenti.add(id);
+    if (!prima.has(id)) {
+      if (!r.modificatoIl) r.modificatoIl = adesso; // chi arriva da un backup tiene la sua data
+    } else if (prima.get(id) !== firma(r)) {
+      r.modificatoIl = adesso;
+    }
+  });
+
+  const limite = Date.now() - GIORNI_ELIMINATI * 86400000;
+  const elenco = leggiJSON(CHIAVE_ELIMINATI, []);
+  const tenuti = (Array.isArray(elenco) ? elenco : []).filter(e =>
+    e && new Date(e.il).getTime() >= limite && !(e.tipo === chiave && presenti.has(String(e.id))));
+  const gia = new Set(tenuti.map(e => e.tipo + '|' + e.id));
+  [...prima.keys()].filter(id => !presenti.has(id) && !gia.has(chiave + '|' + id))
+    .forEach(id => tenuti.push({ tipo: chiave, id, il: adesso }));
+  if (JSON.stringify(tenuti) !== JSON.stringify(elenco)) localStorage.setItem(CHIAVE_ELIMINATI, JSON.stringify(tenuti));
 }
 
 // ---------- Versione dei dati salvati ----------
@@ -2877,7 +2913,8 @@ function creaBackup(adesso) {
       svegliePreferite: leggiJSON(CHIAVE_PREFERITE, []),
       spese: leggiSpese(),
       agenda: leggiAgenda(),
-      diarioPesca: leggiJSON('diarioPesca', [])
+      diarioPesca: leggiJSON('diarioPesca', []),
+      eliminati: leggiJSON(CHIAVE_ELIMINATI, [])
     }
   };
 }
@@ -2940,9 +2977,11 @@ function improntaDati(dati) {
   return h.toString(16).padStart(8, '0');
 }
 
+// Quanti record per elenco; gli eliminati non sono dati e non contano
 function conteggiRecord(dati) {
   const conteggi = {};
-  Object.keys(dati).forEach(k => { conteggi[k] = Array.isArray(dati[k]) ? dati[k].length : 0; });
+  Object.keys(dati).filter(k => k !== CHIAVE_ELIMINATI)
+    .forEach(k => { conteggi[k] = Array.isArray(dati[k]) ? dati[k].length : 0; });
   return conteggi;
 }
 
@@ -3223,71 +3262,82 @@ document.getElementById('btn-importa').addEventListener('click', () => {
 // Restituisce il messaggio da mostrare (null se annulli); lancia un errore se non è un backup di Routine.
 // La usano "Importa backup" e "Ripristina dalla copia".
 function importaDaBackup(backup) {
-    if (!backup || backup.app !== ID_APP || !backup.dati) throw new Error('formato non valido');
+  if (!backup || backup.app !== ID_APP || !backup.dati) throw new Error('formato non valido');
+  const elenco = nome => (Array.isArray(backup.dati[nome]) ? backup.dati[nome] : []);
 
-    const daBackupAll = Array.isArray(backup.dati.allenamenti) ? backup.dati.allenamenti : [];
-    const daBackupPref = Array.isArray(backup.dati.svegliePreferite) ? backup.dati.svegliePreferite : [];
-    const daBackupSpese = Array.isArray(backup.dati.spese) ? backup.dati.spese : [];
-    const daBackupAgenda = Array.isArray(backup.dati.agenda) ? backup.dati.agenda : [];
-    const daBackupDiario = Array.isArray(backup.dati.diarioPesca) ? backup.dati.diarioPesca : [];
+  // Ciò che è stato cancellato, qui o nel telefono da cui viene il backup, non torna in vita
+  const chiaveEliminato = e => e.tipo + '|' + e.id;
+  const eliminatiQui = leggiJSON(CHIAVE_ELIMINATI, []);
+  const giaEliminati = new Set(eliminatiQui.map(chiaveEliminato));
+  const nuoviEliminati = elenco('eliminati').filter(e => e && e.tipo && e.id && e.il && !giaEliminati.has(chiaveEliminato(e)));
+  const tolti = new Set(eliminatiQui.concat(nuoviEliminati).map(chiaveEliminato));
+  const vivo = (tipo, r) => !tolti.has(tipo + '|' + r.id);
 
-    // Allenamenti: aggiunge solo quelli validi e non già presenti
-    const allenamenti = leggiJSON(CHIAVE_ALLENAMENTI, []);
-    const idAll = new Set(allenamenti.map(a => a.id));
-    const nuoviAll = daBackupAll.filter(a =>
-      a && a.id && typeof a.nome === 'string' && a.inizio &&
-      typeof a.durataMs === 'number' && !idAll.has(a.id)
-    );
+  // Allenamenti: aggiunge solo quelli validi e non già presenti
+  const allenamenti = leggiJSON(CHIAVE_ALLENAMENTI, []);
+  const idAll = new Set(allenamenti.map(a => a.id));
+  const nuoviAll = elenco('allenamenti').filter(a =>
+    a && a.id && typeof a.nome === 'string' && a.inizio &&
+    typeof a.durataMs === 'number' && !idAll.has(a.id) && vivo('allenamenti', a)
+  );
 
-    // Sveglie preferite: stesso criterio
-    const preferite = leggiJSON(CHIAVE_PREFERITE, []);
-    const idPref = new Set(preferite.map(p => p.id));
-    const nuovePref = daBackupPref.filter(p =>
-      p && p.id && typeof p.ora === 'string' && typeof p.nome === 'string' &&
-      COMANDI_SVEGLIA[p.ripeti] && !idPref.has(p.id)
-    );
+  // Sveglie preferite: stesso criterio
+  const preferite = leggiJSON(CHIAVE_PREFERITE, []);
+  const idPref = new Set(preferite.map(p => p.id));
+  const nuovePref = elenco('svegliePreferite').filter(p =>
+    p && p.id && typeof p.ora === 'string' && typeof p.nome === 'string' &&
+    COMANDI_SVEGLIA[p.ripeti] && !idPref.has(p.id)
+  );
 
-    // Spese: stesso criterio
-    const spese = leggiSpese();
-    const idSpese = new Set(spese.map(s => s.id));
-    const nuoveSpese = daBackupSpese.filter(s =>
-      s && s.id && typeof s.importoCent === 'number' && s.quando &&
-      CATEGORIA[s.categoria] && !idSpese.has(s.id)
-    );
+  // Spese: stesso criterio
+  const spese = leggiSpese();
+  const idSpese = new Set(spese.map(s => s.id));
+  const nuoveSpese = elenco('spese').filter(s =>
+    s && s.id && typeof s.importoCent === 'number' && s.quando &&
+    CATEGORIA[s.categoria] && !idSpese.has(s.id) && vivo('spese', s)
+  );
 
-    // Agenda: stesso criterio
-    const agenda = leggiAgenda();
-    const idAgenda = new Set(agenda.map(v => v.id));
-    const nuoveVoci = daBackupAgenda.filter(v =>
-      v && v.id && typeof v.titolo === 'string' && !idAgenda.has(v.id)
-    );
+  // Agenda: stesso criterio
+  const agenda = leggiAgenda();
+  const idAgenda = new Set(agenda.map(v => v.id));
+  const nuoveVoci = elenco('agenda').filter(v =>
+    v && v.id && typeof v.titolo === 'string' && !idAgenda.has(v.id) && vivo('agenda', v)
+  );
 
-    // Diario della pesca: stesso criterio
-    const diarioPesca = leggiJSON('diarioPesca', []);
-    const idUscite = new Set(diarioPesca.map(u => u.id));
-    const nuoveUscite = daBackupDiario.filter(u => u && u.id && u.spot && u.inizio && !idUscite.has(u.id));
+  // Diario della pesca: stesso criterio
+  const diarioPesca = leggiJSON('diarioPesca', []);
+  const idUscite = new Set(diarioPesca.map(u => u.id));
+  const nuoveUscite = elenco('diarioPesca').filter(u =>
+    u && u.id && u.spot && u.inizio && !idUscite.has(u.id) && vivo('diarioPesca', u)
+  );
 
-    if (nuoviAll.length === 0 && nuovePref.length === 0 && nuoveSpese.length === 0 && nuoveVoci.length === 0 && nuoveUscite.length === 0) {
-      return 'Niente di nuovo nel backup.';
-    }
+  const unisciEliminati = () => {
+    if (nuoviEliminati.length) scriviJSON(CHIAVE_ELIMINATI, eliminatiQui.concat(nuoviEliminati));
+  };
 
-    const domanda = 'Importare dal backup del ' + formattaData(backup.esportatoIl) + ': ' +
-      nuoviAll.length + ' allenamenti, ' + nuovePref.length + ' sveglie preferite, ' +
-      nuoveSpese.length + ' spese, ' + nuoveVoci.length + ' voci di agenda e ' + nuoveUscite.length + ' uscite di pesca?';
-    if (!confirm(domanda)) return null;
+  if (nuoviAll.length === 0 && nuovePref.length === 0 && nuoveSpese.length === 0 && nuoveVoci.length === 0 && nuoveUscite.length === 0) {
+    unisciEliminati();
+    return 'Niente di nuovo nel backup.';
+  }
 
-    scriviJSON(CHIAVE_ALLENAMENTI, allenamenti.concat(nuoviAll));
-    scriviJSON(CHIAVE_PREFERITE, preferite.concat(nuovePref));
-    scriviJSON(CHIAVE_SPESE, spese.concat(nuoveSpese));
-    scriviJSON(CHIAVE_AGENDA, agenda.concat(nuoveVoci));
-    scriviJSON('diarioPesca', diarioPesca.concat(nuoveUscite));
-    aggiornaPalestra();
-    mostraPreferite();
-    mostraSpese();
-    aggiornaAgenda();
-    return 'Importati ' + nuoviAll.length + ' allenamenti, ' +
-      nuovePref.length + ' preferite, ' + nuoveSpese.length + ' spese, ' +
-      nuoveVoci.length + ' voci di agenda e ' + nuoveUscite.length + ' uscite di pesca.';
+  const domanda = 'Importare dal backup del ' + formattaData(backup.esportatoIl) + ': ' +
+    nuoviAll.length + ' allenamenti, ' + nuovePref.length + ' sveglie preferite, ' +
+    nuoveSpese.length + ' spese, ' + nuoveVoci.length + ' voci di agenda e ' + nuoveUscite.length + ' uscite di pesca?';
+  if (!confirm(domanda)) return null;
+
+  unisciEliminati();
+  scriviJSON(CHIAVE_ALLENAMENTI, allenamenti.concat(nuoviAll));
+  scriviJSON(CHIAVE_PREFERITE, preferite.concat(nuovePref));
+  scriviJSON(CHIAVE_SPESE, spese.concat(nuoveSpese));
+  scriviJSON(CHIAVE_AGENDA, agenda.concat(nuoveVoci));
+  scriviJSON('diarioPesca', diarioPesca.concat(nuoveUscite));
+  aggiornaPalestra();
+  mostraPreferite();
+  mostraSpese();
+  aggiornaAgenda();
+  return 'Importati ' + nuoviAll.length + ' allenamenti, ' +
+    nuovePref.length + ' preferite, ' + nuoveSpese.length + ' spese, ' +
+    nuoveVoci.length + ' voci di agenda e ' + nuoveUscite.length + ' uscite di pesca.';
 }
 
 campoFileBackup.addEventListener('change', async () => {

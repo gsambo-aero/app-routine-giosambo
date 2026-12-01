@@ -7,18 +7,10 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { creaAmbiente } = require('./ambiente.js');
 const { creaGitHubFinto } = require('./github-finto.js');
-
-// Record di esempio con la stessa forma di quelli veri di Routine
-const SPESA = { id: '1764600000000', importoCent: 350, categoria: 'bar', nota: 'caffè e brioche', quando: '2026-12-01T07:30:00.000Z', fonte: 'mano', daRivedere: false };
-const IMPEGNO = { id: '1764600000001', titolo: 'Dentista', data: '2026-12-05', ora: '10:00', nota: '', fatto: false, fattoIl: null, fonte: 'mano', daRivedere: false, avvisato: false };
-const USCITA = {
-  id: 'u1764500000000', spot: 'sabbioni', inizio: '2026-11-30T14:00:00.000Z', fine: '2026-11-30T17:00:00.000Z',
-  spigole: 1, serra: 0, mangianze: true, acqua: 'velata', artificiale: 'minnow 12', nota: '',
-  condizioni: { indiceSpigola: 62, indiceSerra: 48 }
-};
-
-// Gli oggetti creati dentro il browser finto vengono da un altro contesto: si confrontano come JSON
-const normale = x => JSON.parse(JSON.stringify(x));
+const {
+  FILE_COPIA, SPESA, SPESA2, IMPEGNO, USCITA,
+  normale, statoCopia, registro, speseDelTelefono, giorniFa, speseFinte, copiaFinta, ambienteConCopia
+} = require('./esempi.js');
 
 test('app.js si carica nel browser finto senza errori', async () => {
   const github = creaGitHubFinto();
@@ -28,13 +20,13 @@ test('app.js si carica nel browser finto senza errori', async () => {
   assert.equal(amb.leggi('VERSIONE_SCHEMA'), 1);
 });
 
-test('creaBackup mette i cinque elenchi con app e versione di oggi', async () => {
+test('creaBackup mette gli elenchi dei dati con app e versione di oggi', async () => {
   const amb = creaAmbiente({ github: creaGitHubFinto(), dati: { spese: [SPESA], agenda: [IMPEGNO], diarioPesca: [USCITA] } });
   const b = normale(amb.finestra.creaBackup(new Date('2026-12-01T10:00:00Z')));
   assert.equal(b.app, 'routine-giosambo');
   assert.equal(b.versione, 1);
   assert.equal(b.esportatoIl, '2026-12-01T10:00:00.000Z');
-  assert.deepEqual(Object.keys(b.dati).sort(), ['agenda', 'allenamenti', 'diarioPesca', 'spese', 'svegliePreferite']);
+  assert.deepEqual(Object.keys(b.dati).sort(), ['agenda', 'allenamenti', 'diarioPesca', 'eliminati', 'spese', 'svegliePreferite']);
   assert.equal(b.dati.spese[0].id, SPESA.id);
   assert.equal(b.dati.agenda[0].titolo, 'Dentista');
   assert.equal(b.dati.diarioPesca[0].condizioni.indiceSpigola, 62);
@@ -42,18 +34,6 @@ test('creaBackup mette i cinque elenchi con app e versione di oggi', async () =>
 });
 
 // ---------- Compito 3: invio automatico della copia ----------
-
-const FILE_COPIA = 'export/routine-backup.json';
-const SPESA2 = { id: '1764600000002', importoCent: 1200, categoria: 'pasti', nota: '', quando: '2026-12-01T12:30:00.000Z', fonte: 'voce', daRivedere: false };
-const statoCopia = amb => JSON.parse(amb.memoria.get('copiaAutomatica') || 'null');
-const registro = amb => JSON.parse(amb.memoria.get('registroEventi') || '[]');
-
-async function ambienteConCopia(opzioni = {}) {
-  const github = opzioni.github || creaGitHubFinto();
-  const amb = creaAmbiente({ github, ...opzioni });
-  await amb.aspetta();
-  return { amb, github };
-}
 
 test('una spesa nuova arriva in export/routine-backup.json dopo 5 secondi', async () => {
   const { amb, github } = await ambienteConCopia();
@@ -160,14 +140,6 @@ test('lo sha si prende dall elenco della cartella', async () => {
 
 // ---------- Compito 4: protezioni e ripristino ----------
 
-const speseFinte = (quante, prefisso) => Array.from({ length: quante }, (_, i) => ({
-  id: prefisso + i, importoCent: 100 + i, categoria: 'bar', nota: '', quando: '2026-11-2' + (i % 9) + 'T08:00:00.000Z', fonte: 'mano', daRivedere: false
-}));
-const copiaFinta = spese => JSON.stringify({
-  app: 'routine-giosambo', versione: 1, esportatoIl: '2026-11-30T10:00:00.000Z', copia: 'automatica',
-  dati: { allenamenti: [], svegliePreferite: [], spese, agenda: [], diarioPesca: [] }
-});
-const speseDelTelefono = amb => JSON.parse(amb.memoria.get('spese') || '[]');
 const statoCon25 = { quando: '2026-11-30T10:00:00.000Z', impronta: 'vecchia', totale: 25, conteggi: { spese: 25 }, pausa: null, errore: null, erroreIl: null };
 
 test('prima copia con la cartella senza il file: la manda', async () => {
@@ -255,7 +227,6 @@ test('importare un file di backup funziona come prima', async () => {
 
 const fs = require('node:fs');
 const path = require('node:path');
-const giorniFa = n => new Date(Date.now() - n * 86400000 - 60000).toISOString();
 
 test('lo stato della copia dice ora e numero di record', async () => {
   const { amb } = await ambienteConCopia();
