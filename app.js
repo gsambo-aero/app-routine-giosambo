@@ -1605,6 +1605,15 @@ const GIORNI_FATTI = 90; // nell'archivio si tengono gli ultimi tre mesi
 //             nota, fatto, fattoIl, fonte: 'mano' | 'voce', daRivedere }
 // Con l'ora e un appuntamento, senza ora e una cosa da fare.
 
+// Il giorno (locale, 'AAAA-MM-GG') in cui un impegno è stato fatto. A mano si salva già così;
+// la voce, prima di dicembre 2026, salvava l'ora in UTC: si converte, altrimenti "Invalid Date".
+function giornoDelFatto(v) {
+  if (!v.fattoIl) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(v.fattoIl)) return v.fattoIl;
+  const d = new Date(v.fattoIl);
+  return isNaN(d) ? null : giornoISO(d);
+}
+
 function leggiAgenda() {
   return leggiJSON(CHIAVE_AGENDA, []).filter(v => v && v.id && typeof v.titolo === 'string');
 }
@@ -1766,14 +1775,14 @@ function mostraAgenda() {
   if (vistaAgenda === 'fatti') {
     const limite = giornoISO(new Date(Date.now() - GIORNI_FATTI * 86400000));
     const fatti = voci
-      .filter(v => v.fatto && (v.fattoIl || '') >= limite)
-      .sort((a, b) => (b.fattoIl || '').localeCompare(a.fattoIl || ''));
+      .filter(v => v.fatto && (giornoDelFatto(v) || '') >= limite)
+      .sort((a, b) => (giornoDelFatto(b) || '').localeCompare(giornoDelFatto(a) || ''));
     elAgendaVuoto.textContent = 'Niente di fatto negli ultimi tre mesi.';
     elAgendaVuoto.hidden = fatti.length > 0;
 
     const perGiorno = new Map();
     fatti.forEach(v => {
-      const g = v.fattoIl || 'senza';
+      const g = giornoDelFatto(v) || 'senza';
       if (!perGiorno.has(g)) perGiorno.set(g, []);
       perGiorno.get(g).push(v);
     });
@@ -3686,7 +3695,9 @@ function applicaImpegnoArrivato(dato) {
     fatto: false,
     fattoIl: null,
     fonte: 'voce',
-    daRivedere: arrivoIncerto(dato)
+    daRivedere: arrivoIncerto(dato),
+    // Il Comando Rapido crea l'evento nel calendario per ogni impegno con il dato "calendario"
+    avvisato: typeof dato.calendario === 'string' && dato.calendario.includes('|')
   };
   scriviJSON(CHIAVE_AGENDA, leggiAgenda().concat(voce));
   return {
@@ -3742,7 +3753,7 @@ function applicaFattoArrivato(dato) {
     return null;
   }
   trovata.fatto = true;
-  trovata.fattoIl = new Date().toISOString();
+  trovata.fattoIl = giornoISO(new Date()); // data locale, come quando lo si segna a mano
   scriviJSON(CHIAVE_AGENDA, voci);
   return { tipo: 'fatto', id: trovata.id, testo: 'Segnato fatto: ' + trovata.titolo };
 }
@@ -3771,7 +3782,7 @@ function applicaAnnullaArrivato(dato) {
     if (cosa === 'spesa') {
       testo = 'Annullata la spesa ' + euroTesto(tolto.importoCent) + ' €, ' + (CATEGORIA[tolto.categoria] ? CATEGORIA[tolto.categoria].nome.toLowerCase() : tolto.categoria);
     } else if (cosa === 'impegno') {
-      testo = 'Annullato l’impegno: ' + tolto.titolo;
+      testo = 'Annullato l’impegno: ' + tolto.titolo + (tolto.avvisato ? ' (era nel calendario: toglilo anche da lì)' : '');
     } else {
       testo = 'Annullata la nota di diario: ' + accorcia(tolto.testo, 60);
     }

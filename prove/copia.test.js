@@ -280,7 +280,7 @@ test('il promemoria segnala una copia ferma da 8 giorni', async () => {
 
 test('nessun trattino lungo o medio nei file dell app', () => {
   const cartella = path.join(__dirname, '..');
-  const file = ['app.js', 'index.html', 'style.css', 'sw.js']
+  const file = ['app.js', 'index.html', 'style.css', 'sw.js', path.join('dati', 'istruzioni-voce.txt')]
     .concat(fs.readdirSync(__dirname).map(f => path.join('prove', f)));
   file.forEach(f => {
     const testo = fs.readFileSync(path.join(cartella, f), 'utf8');
