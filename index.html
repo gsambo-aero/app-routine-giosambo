@@ -575,6 +575,16 @@
             <p id="esito-github" class="esito"></p>
             <p class="nota">Qui arrivano le frasi dettate con il comando vocale. La chiave resta solo su questo iPhone e non entra nel backup.</p>
 
+            <!-- Copia automatica: i dati vanno da soli nel repository privato, dove li prende Aces -->
+            <h2 class="sezione">Copia automatica</h2>
+            <div class="card centro">
+              <span id="stato-copia" class="testo-sec"></span>
+              <button type="button" id="btn-invia-copia" class="btn-secondario">Invia copia ora</button>
+              <button type="button" id="btn-ripristina-copia" class="btn-testo">Ripristina dalla copia</button>
+            </div>
+            <p id="esito-copia" class="esito"></p>
+            <p class="nota">Ogni volta che i dati cambiano, Routine ne manda una copia nel repository privato della casella di arrivo: Aces la prende da lì. Le chiavi non entrano nella copia.</p>
+
             <h2 class="sezione">Backup</h2>
             <div class="card centro">
               <button id="btn-esporta" class="btn-secondario">Esporta backup</button>
@@ -584,7 +594,7 @@
               <span id="stato-archivio" class="testo-sec"></span>
             </div>
             <p id="esito-backup" class="esito"></p>
-            <p class="nota">I dati sono salvati solo su questo iPhone: esporta un backup ogni settimana e salvalo su iCloud Drive.</p>
+            <p class="nota">Il backup a mano resta per sicurezza: ogni tanto esportalo e salvalo su iCloud Drive.</p>
 
             <!-- Registro eventi: arrivi dalla voce ed errori di collegamento -->
             <h2 class="sezione">Registro</h2>

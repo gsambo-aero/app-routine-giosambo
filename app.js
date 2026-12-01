@@ -14,6 +14,20 @@ function leggiJSON(chiave, predefinito) {
 
 function scriviJSON(chiave, valore) {
   localStorage.setItem(chiave, JSON.stringify(valore));
+  if (CHIAVI_DATI.includes(chiave)) segnalaCambioDati();
+}
+
+// ---------- Copia automatica: segnale di dati cambiati ----------
+// Gli elenchi che finiscono nel backup. Quando uno cambia, dopo qualche secondo
+// parte la copia automatica verso il repository dei dati (vedi la sezione Backup).
+// Più cambiamenti di fila partono in un solo invio.
+const CHIAVI_DATI = ['allenamenti', 'svegliePreferite', 'spese', 'agenda', 'diarioPesca'];
+const ATTESA_COPIA_MS = 5000;
+let timerCopia = null;
+
+function segnalaCambioDati() {
+  clearTimeout(timerCopia);
+  timerCopia = setTimeout(() => { inviaCopiaAutomatica(false); }, ATTESA_COPIA_MS);
 }
 
 // ---------- Versione dei dati salvati ----------
@@ -2851,11 +2865,10 @@ function mostraUltimoBackup() {
     : 'Nessun backup ancora esportato.';
 }
 
-// Esporta: crea il file e apre il foglio di condivisione di iOS.
-// Va chiamata direttamente da un tocco, altrimenti iOS non apre la condivisione.
-async function esportaBackup() {
-  const adesso = new Date();
-  const backup = {
+// Il backup si costruisce solo qui: lo usano l'esportazione a mano e la copia automatica.
+// Forma e versione sono un accordo con l'adattatore di Aces: non cambiarle senza dirlo.
+function creaBackup(adesso) {
+  return {
     app: ID_APP,
     versione: 1,
     esportatoIl: adesso.toISOString(),
@@ -2867,6 +2880,13 @@ async function esportaBackup() {
       diarioPesca: leggiJSON('diarioPesca', [])
     }
   };
+}
+
+// Esporta: crea il file e apre il foglio di condivisione di iOS.
+// Va chiamata direttamente da un tocco, altrimenti iOS non apre la condivisione.
+async function esportaBackup() {
+  const adesso = new Date();
+  const backup = creaBackup(adesso);
   const nomeFile = 'routine-backup-' + dataPerNomeFile(adesso) + '.json';
   const file = new File([JSON.stringify(backup, null, 2)], nomeFile, { type: 'application/json' });
 
@@ -2897,18 +2917,269 @@ async function esportaBackup() {
 
 document.getElementById('btn-esporta').addEventListener('click', esportaBackup);
 
+// ---------- Copia automatica nel repository dei dati ----------
+// Ogni volta che i dati cambiano, e all'apertura, Routine scrive il backup in
+// routine-dati/export/routine-backup.json con la chiave della casella di arrivo.
+// Aces lo scarica da lì. Si scrive solo se i dati sono diversi dall'ultima copia riuscita.
+const FILE_COPIA = 'export/routine-backup.json';
+const CARTELLA_COPIA = 'export';
+const CHIAVE_COPIA = 'copiaAutomatica'; // { quando, impronta, totale, conteggi, sha, repoPrivato, pausa, pausaRecord, errore, erroreIl }
+const SOGLIA_CALO_COPIA = 10;           // record in meno dall'ultima copia oltre i quali ci si ferma
+const esitoCopia = document.getElementById('esito-copia');
+let copiaInCorso = false;
+let copiaDaRifare = false;
+
+// Impronta dei dati (FNV-1a a 32 bit): serve solo a capire se sono cambiati
+function improntaDati(dati) {
+  const testo = JSON.stringify(dati);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < testo.length; i++) {
+    h ^= testo.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+function conteggiRecord(dati) {
+  const conteggi = {};
+  Object.keys(dati).forEach(k => { conteggi[k] = Array.isArray(dati[k]) ? dati[k].length : 0; });
+  return conteggi;
+}
+
+function contaRecord(dati) {
+  return Object.values(conteggiRecord(dati)).reduce((t, n) => t + n, 0);
+}
+
+// Testo in base64 passando per UTF-8 (così gli accenti restano giusti), a pezzi per i file grandi
+function aBase64(testo) {
+  const byte = new TextEncoder().encode(testo);
+  let binario = '';
+  for (let i = 0; i < byte.length; i += 0x8000) {
+    binario += String.fromCharCode.apply(null, byte.subarray(i, i + 0x8000));
+  }
+  return btoa(binario);
+}
+
+function leggiStatoCopia() {
+  return leggiJSON(CHIAVE_COPIA, null);
+}
+
+function scriviStatoCopia(modifiche) {
+  const vuoto = {
+    quando: null, impronta: null, totale: null, conteggi: null, sha: null, repoPrivato: null,
+    pausa: null, pausaRecord: null, errore: null, erroreIl: null
+  };
+  const stato = Object.assign(vuoto, leggiStatoCopia() || {}, modifiche);
+  scriviJSON(CHIAVE_COPIA, stato);
+  return stato;
+}
+
+// La copia che c'è su GitHub, dall'elenco della cartella (con lo sha): così non si scarica il file
+async function voceCopia() {
+  const elenco = await chiamaGitHub('/contents/' + CARTELLA_COPIA, { cache: 'no-store' });
+  return Array.isArray(elenco) ? elenco.find(f => f.type === 'file' && f.path === FILE_COPIA) || null : null;
+}
+
+// Il contenuto della copia su GitHub (null se non c'è); lancia un SyntaxError se non è JSON
+function scaricaCopia() {
+  return chiamaGitHub('/contents/' + FILE_COPIA, { accept: 'application/vnd.github.raw+json', cache: 'no-store' });
+}
+
+const ERRORE_REPO_NON_TROVATO = 'Repository non trovato: controlla il nome e la chiave della casella.';
+
+// Scrive la copia e restituisce lo sha del file scritto.
+// Un 404 qui vuol dire che la chiave non arriva al repository: non è una copia riuscita.
+async function scriviCopia(testo, messaggio, sha) {
+  const risposta = await chiamaGitHub('/contents/' + FILE_COPIA, {
+    method: 'PUT',
+    body: JSON.stringify({ message: messaggio, content: aBase64(testo), ...(sha ? { sha } : {}) })
+  });
+  if (!risposta) throw new Error(ERRORE_REPO_NON_TROVATO);
+  return risposta.content && risposta.content.sha ? risposta.content.sha : null;
+}
+
+// La copia parte solo verso un repository privato: si controlla una volta per ogni nome di repository
+async function controllaRepoPrivato(stato) {
+  const repo = configurazioneGitHub().repo;
+  if (stato && stato.repoPrivato === repo) return;
+  const info = await chiamaGitHub('');
+  if (!info) throw new Error(ERRORE_REPO_NON_TROVATO);
+  if (info.private !== true) throw new Error('Il repository della casella è pubblico: per sicurezza la copia non parte.');
+  scriviStatoCopia({ repoPrivato: repo });
+}
+
+// Mette in pausa la copia (senza scrivere) e lo annota nel registro la prima volta
+function pausaCopia(motivo, qui, copia) {
+  const prima = leggiStatoCopia();
+  scriviStatoCopia({ pausa: motivo, pausaRecord: { qui, copia } });
+  if (!prima || prima.pausa !== motivo) {
+    registra('errore', 'backup', motivo === 'calo'
+      ? 'Copia automatica in pausa: qui ci sono ' + qui + ' record, nell’ultima copia ' + copia + '.'
+      : 'Copia automatica in pausa: su GitHub c’è una copia con più dati (' + copia + ' record, qui ' + qui + ').');
+  }
+}
+
+// manuale = vero quando arriva dal pulsante "Invia copia ora".
+// Restituisce com'è andata: 'inviata', 'pausa', 'errore', 'uguale', 'rimandata', 'senza-casella', 'senza-rete'.
+async function inviaCopiaAutomatica(manuale = false) {
+  if (copiaInCorso) { copiaDaRifare = true; return 'rimandata'; }
+  if (!configurazioneGitHub()) return 'senza-casella';
+  if (!manuale && !navigator.onLine) return 'senza-rete';
+
+  const backup = creaBackup(new Date());
+  const impronta = improntaDati(backup.dati);
+  const totale = contaRecord(backup.dati);
+  const stato = leggiStatoCopia();
+  if (!manuale && stato && stato.impronta === impronta) return 'uguale';
+
+  copiaInCorso = true;
+  let esito = 'inviata';
+  let confermato = false; // con "Invia copia ora" la conferma si chiede una volta sola
+  const conferma = domanda => confermato || (manuale && (confermato = confirm(domanda)));
+  try {
+    await controllaRepoPrivato(stato);
+    const copia = { app: backup.app, versione: backup.versione, esportatoIl: backup.esportatoIl, copia: 'automatica', dati: backup.dati };
+    const testo = JSON.stringify(copia);
+
+    for (let tentativo = 1; ; tentativo++) {
+      const voce = await voceCopia();
+      // La copia su GitHub è quella che questo telefono ha scritto l'ultima volta?
+      const copiaNostra = !!(voce && stato && stato.sha && voce.sha === stato.sha);
+
+      // Protezione 1: su GitHub c'è una copia che non è la nostra ultima (telefono che non ricorda,
+      // memoria vecchia, o copia scritta da altri). Se ha più record, non si sovrascrive.
+      if (voce && !copiaNostra) {
+        let totaleRemoto = 0;
+        try {
+          const remota = await scaricaCopia();
+          totaleRemoto = remota && remota.dati ? contaRecord(remota.dati) : 0;
+        } catch (errore) {
+          if (errore.name !== 'SyntaxError') throw errore; // una copia rovinata non è "più ricca"
+        }
+        if (totaleRemoto > totale && !conferma('Su GitHub c’è una copia con ' + totaleRemoto +
+            ' record, qui ce ne sono ' + totale + '. Sostituire la copia con i dati di questo telefono?')) {
+          pausaCopia('copia-piu-ricca', totale, totaleRemoto);
+          esito = 'pausa';
+          return esito;
+        }
+      }
+
+      // Protezione 2: i record sono calati molto dall'ultima copia
+      if (stato && stato.quando && stato.totale - totale > SOGLIA_CALO_COPIA && !conferma('Nell’ultima copia c’erano ' +
+          stato.totale + ' record, qui ce ne sono ' + totale + '. Mandare lo stesso la copia?')) {
+        pausaCopia('calo', totale, stato.totale);
+        esito = 'pausa';
+        return esito;
+      }
+
+      try {
+        const sha = await scriviCopia(testo, 'routine: copia automatica (' + totale + ' record)', voce ? voce.sha : null);
+        scriviStatoCopia({
+          quando: backup.esportatoIl, impronta, totale, conteggi: conteggiRecord(backup.dati), sha,
+          pausa: null, pausaRecord: null, errore: null, erroreIl: null
+        });
+        return esito;
+      } catch (errore) {
+        // Il file è cambiato nel frattempo (409, 422): si rifanno i controlli, una volta sola
+        if ((errore.stato === 409 || errore.stato === 422) && tentativo === 1) continue;
+        throw errore;
+      }
+    }
+  } catch (errore) {
+    esito = 'errore';
+    const messaggio = errore.message || 'errore sconosciuto';
+    scriviStatoCopia({ errore: messaggio, erroreIl: new Date().toISOString() });
+    registra('errore', 'backup', 'Copia automatica non riuscita: ' + messaggio);
+  } finally {
+    copiaInCorso = false;
+    mostraStatoCopia();
+    mostraPromemoriaBackup();
+    if (copiaDaRifare) {
+      copiaDaRifare = false;
+      inviaCopiaAutomatica(false);
+    }
+  }
+  return esito;
+}
+
+// "oggi alle 12:30" oppure "ven 27 nov alle 12:30"
+function quandoCopia(iso) {
+  const giorno = giornoISO(new Date(iso)) === giornoISO(new Date()) ? 'oggi' : formattaData(iso);
+  return giorno + ' alle ' + formattaOra(iso);
+}
+
+// La riga di stato in Impostazioni, sezione Copia automatica
+function mostraStatoCopia() {
+  const el = document.getElementById('stato-copia');
+  const stato = leggiStatoCopia();
+  if (!configurazioneGitHub()) {
+    el.textContent = 'Copia automatica: serve la casella di arrivo, qui sopra.';
+  } else if (stato && stato.pausa) {
+    const r = stato.pausaRecord || {};
+    el.textContent = stato.pausa === 'calo'
+      ? 'Copia automatica in pausa: qui ci sono ' + r.qui + ' record, ' + (r.copia - r.qui) +
+        ' in meno dell’ultima copia. Se va bene così, tocca Invia copia ora.'
+      : 'Copia automatica in pausa: su GitHub c’è una copia con più dati (' + r.copia + ' record, qui ' + r.qui +
+        '). Tocca Ripristina dalla copia, oppure Invia copia ora per sostituirla.';
+  } else if (stato && stato.errore) {
+    el.textContent = 'Copia automatica non riuscita: ' + stato.errore +
+      (stato.quando ? ' Ultima riuscita: ' + quandoCopia(stato.quando) + '.' : '');
+  } else if (stato && stato.quando) {
+    el.textContent = 'Copia automatica: ' + quandoCopia(stato.quando) + ' · ' + stato.totale + ' record.';
+  } else {
+    el.textContent = 'Copia automatica: non ancora inviata.';
+  }
+}
+
+const MESSAGGI_INVIO = {
+  inviata: 'Copia inviata.',
+  pausa: 'Copia non inviata.',
+  rimandata: 'Un invio è già in corso: la copia partirà appena finisce.',
+  'senza-casella': 'Prima configura la casella di arrivo.'
+};
+
+document.getElementById('btn-invia-copia').addEventListener('click', async () => {
+  esitoCopia.classList.remove('esito-errore');
+  esitoCopia.textContent = 'Invio in corso...';
+  const esito = await inviaCopiaAutomatica(true);
+  const stato = leggiStatoCopia();
+  esitoCopia.textContent = esito === 'errore' ? 'Copia non inviata: ' + stato.errore : MESSAGGI_INVIO[esito] || '';
+  esitoCopia.classList.toggle('esito-errore', esito === 'errore');
+});
+
+document.getElementById('btn-ripristina-copia').addEventListener('click', async () => {
+  await ripristinaDallaCopia();
+  mostraStatoCopia();
+});
+
 // ---------- Promemoria del backup in Oggi ----------
+// Compare se i dati non sono al sicuro fuori dal telefono da almeno 7 giorni:
+// né con la copia automatica né con un backup esportato a mano.
 const GIORNI_PROMEMORIA_BACKUP = 7;
 
 function mostraPromemoriaBackup() {
-  const ultimo = localStorage.getItem(CHIAVE_ULTIMO_BACKUP);
-  const giorni = ultimo ? Math.floor((Date.now() - new Date(ultimo)) / 86400000) : null;
   const elPromemoria = document.getElementById('promemoria-backup');
+  const configurata = !!configurazioneGitHub();
+  const stato = leggiStatoCopia();
+  const ultimaCopia = stato && stato.quando;
+  // La copia automatica corrisponde ai dati di adesso: sono al sicuro, qualunque sia la data
+  if (configurata && ultimaCopia && stato.impronta === improntaDati(creaBackup(new Date()).dati)) {
+    elPromemoria.hidden = true;
+    return;
+  }
+  const momenti = [localStorage.getItem(CHIAVE_ULTIMO_BACKUP), ultimaCopia].filter(Boolean).map(d => new Date(d).getTime());
+  const giorni = momenti.length ? Math.floor((Date.now() - Math.max(...momenti)) / 86400000) : null;
   elPromemoria.hidden = giorni !== null && giorni < GIORNI_PROMEMORIA_BACKUP;
   if (elPromemoria.hidden) return;
-  document.getElementById('promemoria-backup-testo').textContent = giorni === null
-    ? 'Nessun backup dei tuoi dati: esportane uno.'
-    : 'Ultimo backup ' + giorni + ' giorni fa: esportane uno nuovo.';
+  const testo = document.getElementById('promemoria-backup-testo');
+  if (configurata && ultimaCopia) {
+    const giorniCopia = Math.floor((Date.now() - new Date(ultimaCopia)) / 86400000);
+    testo.textContent = 'Copia automatica ferma da ' + giorniCopia + ' giorni: guarda in Impostazioni.';
+  } else {
+    testo.textContent = giorni === null
+      ? 'Nessun backup dei tuoi dati: esportane uno.'
+      : 'Ultimo backup ' + giorni + ' giorni fa: esportane uno nuovo.';
+  }
 }
 
 document.getElementById('btn-backup-oggi').addEventListener('click', esportaBackup);
@@ -2948,14 +3219,11 @@ document.getElementById('btn-importa').addEventListener('click', () => {
   campoFileBackup.click();
 });
 
-campoFileBackup.addEventListener('change', async () => {
-  const file = campoFileBackup.files[0];
-  campoFileBackup.value = ''; // permette di scegliere di nuovo lo stesso file
-  if (!file) return;
-
-  try {
-    const backup = JSON.parse(await file.text());
-    if (backup.app !== ID_APP || !backup.dati) throw new Error('formato non valido');
+// Unisce un backup ai dati del telefono: aggiunge solo i record validi che mancano.
+// Restituisce il messaggio da mostrare (null se annulli); lancia un errore se non è un backup di Routine.
+// La usano "Importa backup" e "Ripristina dalla copia".
+function importaDaBackup(backup) {
+    if (!backup || backup.app !== ID_APP || !backup.dati) throw new Error('formato non valido');
 
     const daBackupAll = Array.isArray(backup.dati.allenamenti) ? backup.dati.allenamenti : [];
     const daBackupPref = Array.isArray(backup.dati.svegliePreferite) ? backup.dati.svegliePreferite : [];
@@ -3000,34 +3268,72 @@ campoFileBackup.addEventListener('change', async () => {
     const nuoveUscite = daBackupDiario.filter(u => u && u.id && u.spot && u.inizio && !idUscite.has(u.id));
 
     if (nuoviAll.length === 0 && nuovePref.length === 0 && nuoveSpese.length === 0 && nuoveVoci.length === 0 && nuoveUscite.length === 0) {
-      esitoBackup.textContent = 'Niente di nuovo nel backup.';
-      return;
+      return 'Niente di nuovo nel backup.';
     }
 
     const domanda = 'Importare dal backup del ' + formattaData(backup.esportatoIl) + ': ' +
       nuoviAll.length + ' allenamenti, ' + nuovePref.length + ' sveglie preferite, ' +
       nuoveSpese.length + ' spese, ' + nuoveVoci.length + ' voci di agenda e ' + nuoveUscite.length + ' uscite di pesca?';
-    if (!confirm(domanda)) return;
+    if (!confirm(domanda)) return null;
 
     scriviJSON(CHIAVE_ALLENAMENTI, allenamenti.concat(nuoviAll));
     scriviJSON(CHIAVE_PREFERITE, preferite.concat(nuovePref));
     scriviJSON(CHIAVE_SPESE, spese.concat(nuoveSpese));
     scriviJSON(CHIAVE_AGENDA, agenda.concat(nuoveVoci));
     scriviJSON('diarioPesca', diarioPesca.concat(nuoveUscite));
-    esitoBackup.textContent = 'Importati ' + nuoviAll.length + ' allenamenti, ' +
-      nuovePref.length + ' preferite, ' + nuoveSpese.length + ' spese, ' +
-      nuoveVoci.length + ' voci di agenda e ' + nuoveUscite.length + ' uscite di pesca.';
     aggiornaPalestra();
     mostraPreferite();
     mostraSpese();
     aggiornaAgenda();
+    return 'Importati ' + nuoviAll.length + ' allenamenti, ' +
+      nuovePref.length + ' preferite, ' + nuoveSpese.length + ' spese, ' +
+      nuoveVoci.length + ' voci di agenda e ' + nuoveUscite.length + ' uscite di pesca.';
+}
+
+campoFileBackup.addEventListener('change', async () => {
+  const file = campoFileBackup.files[0];
+  campoFileBackup.value = ''; // permette di scegliere di nuovo lo stesso file
+  if (!file) return;
+
+  try {
+    const messaggio = importaDaBackup(JSON.parse(await file.text()));
+    if (messaggio) esitoBackup.textContent = messaggio;
   } catch {
     esitoBackup.textContent = 'File non valido: scegli un backup di Routine (.json).';
   }
 });
 
+// Ripristino dalla copia su GitHub (per esempio dopo che iOS ha perso i dati):
+// stesse regole di "Importa backup", si aggiunge solo ciò che manca
+async function ripristinaDallaCopia() {
+  if (!configurazioneGitHub()) {
+    esitoCopia.textContent = 'Prima configura la casella di arrivo.';
+    return;
+  }
+  esitoCopia.textContent = 'Lettura della copia...';
+  let copia;
+  try {
+    copia = await scaricaCopia();
+  } catch (errore) {
+    esitoCopia.textContent = errore.name === 'SyntaxError'
+      ? 'Copia su GitHub non valida: nessun dato cambiato.'
+      : 'Copia non letta: ' + errore.message;
+    return;
+  }
+  if (!copia) {
+    esitoCopia.textContent = 'Su GitHub non c’è ancora nessuna copia.';
+    return;
+  }
+  try {
+    esitoCopia.textContent = importaDaBackup(copia) || '';
+  } catch {
+    esitoCopia.textContent = 'Copia su GitHub non valida: nessun dato cambiato.';
+  }
+}
+
 mostraUltimoBackup();
-mostraPromemoriaBackup();
+// mostraPromemoriaBackup e mostraStatoCopia si chiamano più in basso, dopo la casella di arrivo:
+// leggono la sua configurazione, che all'avvio qui non è ancora pronta
 mostraRegistro();
 proteggiArchivio();
 
@@ -3060,19 +3366,21 @@ function configurazioneGitHub() {
   return repo && chiave ? { repo, chiave } : null;
 }
 
+// opzioni.accept cambia il formato della risposta (per esempio il file così com'è, senza base64)
 async function chiamaGitHub(percorso, opzioni = {}) {
   const config = configurazioneGitHub();
   if (!config) throw new Error('Casella di arrivo non configurata.');
 
+  const { accept, ...resto } = opzioni;
   let risposta;
   try {
     risposta = await fetch('https://api.github.com/repos/' + config.repo + percorso, {
-    ...opzioni,
+    ...resto,
     headers: {
       Authorization: 'Bearer ' + config.chiave,
-      Accept: 'application/vnd.github+json',
+      Accept: accept || 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
-      ...(opzioni.body ? { 'Content-Type': 'application/json' } : {})
+      ...(resto.body ? { 'Content-Type': 'application/json' } : {})
     }
     });
   } catch {
@@ -3082,7 +3390,11 @@ async function chiamaGitHub(percorso, opzioni = {}) {
   if (risposta.status === 404) return null; // cartella o file non ancora creati
   if (risposta.status === 401) throw new Error('Chiave non valida o scaduta.');
   if (risposta.status === 403) throw new Error('Accesso negato: controlla i permessi della chiave.');
-  if (!risposta.ok) throw new Error('GitHub ha risposto ' + risposta.status + '.');
+  if (!risposta.ok) {
+    const errore = new Error('GitHub ha risposto ' + risposta.status + '.');
+    errore.stato = risposta.status; // per riconoscere i conflitti di scrittura (409, 422)
+    throw errore;
+  }
   return risposta.status === 204 ? true : risposta.json();
 }
 
@@ -3447,6 +3759,10 @@ document.getElementById('btn-salva-github').addEventListener('click', async () =
       return;
     }
     mostraEsitoGitHub('Collegato a ' + info.full_name + (info.private ? ' (privato).' : '. Attenzione: e pubblico.'), false);
+    // Con la casella sistemata (per esempio una chiave nuova) la copia automatica riparte subito
+    mostraStatoCopia();
+    mostraPromemoriaBackup();
+    segnalaCambioDati();
   } catch (errore) {
     statoGithub.textContent = '';
     mostraEsitoGitHub(errore.message, true);
@@ -3459,6 +3775,9 @@ document.getElementById('btn-leggi-casella').addEventListener('click', () => leg
 leggiCasella(false);
 leggiRiepilogo();
 aggiornaMeteo();
+segnalaCambioDati(); // la copia automatica parte se i dati sono cambiati dall'ultima volta
+mostraStatoCopia();
+mostraPromemoriaBackup();
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   leggiCasella(false);
@@ -3466,6 +3785,9 @@ document.addEventListener('visibilitychange', () => {
   aggiornaMeteo();
   mostraGiornata();
   mostraCitazione();
+  segnalaCambioDati();
+  mostraStatoCopia();
+  mostraPromemoriaBackup();
 });
 
 
