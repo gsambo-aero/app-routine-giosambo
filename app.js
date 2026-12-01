@@ -12,8 +12,9 @@ function leggiJSON(chiave, predefinito) {
   }
 }
 
-function scriviJSON(chiave, valore) {
-  if (TIPI_ELIMINATI.includes(chiave) && Array.isArray(valore)) registraCambiamenti(chiave, valore);
+// opzioni.importazione: i record che arrivano da un backup tengono la loro data di modifica (o nessuna)
+function scriviJSON(chiave, valore, opzioni = {}) {
+  if (TIPI_ELIMINATI.includes(chiave) && Array.isArray(valore)) registraCambiamenti(chiave, valore, opzioni);
   localStorage.setItem(chiave, JSON.stringify(valore));
   if (CHIAVI_DATI.includes(chiave)) segnalaCambioDati();
 }
@@ -34,25 +35,30 @@ function segnalaCambioDati() {
 // ---------- Modifiche e cancellazioni (per Aces) ----------
 // Quando si scrive uno di questi elenchi, il vecchio si confronta con il nuovo: i record nuovi
 // o cambiati ricevono modificatoIl, quelli spariti finiscono in "eliminati" (tenuti 180 giorni).
-// Cosi ogni percorso (a mano, voce, Hevy, annulla, importazione) e coperto in un punto solo.
+// Così ogni percorso (a mano, voce, Hevy, annulla, importazione) è coperto in un punto solo.
+// Un record importato da un backup non riceve una data nuova: tiene la sua, o resta senza.
 const CHIAVE_ELIMINATI = 'eliminati'; // [{ tipo, id, il }]
 const GIORNI_ELIMINATI = 180;
 const TIPI_ELIMINATI = ['spese', 'agenda', 'allenamenti', 'diarioPesca', 'diario'];
 
-function registraCambiamenti(chiave, nuovo) {
+function registraCambiamenti(chiave, nuovo, opzioni = {}) {
   const vecchio = leggiJSON(chiave, []);
   const firma = r => JSON.stringify(Object.assign({}, r, { modificatoIl: undefined }));
-  const prima = new Map((Array.isArray(vecchio) ? vecchio : []).filter(r => r && r.id).map(r => [String(r.id), firma(r)]));
+  const prima = new Map((Array.isArray(vecchio) ? vecchio : []).filter(r => r && r.id)
+    .map(r => [String(r.id), { firma: firma(r), modificatoIl: r.modificatoIl }]));
   const adesso = new Date().toISOString();
   const presenti = new Set();
   nuovo.forEach(r => {
     if (!r || !r.id) return;
     const id = String(r.id);
     presenti.add(id);
-    if (!prima.has(id)) {
-      if (!r.modificatoIl) r.modificatoIl = adesso; // chi arriva da un backup tiene la sua data
-    } else if (prima.get(id) !== firma(r)) {
+    const precedente = prima.get(id);
+    if (!precedente) {
+      if (!r.modificatoIl && !opzioni.importazione) r.modificatoIl = adesso;
+    } else if (precedente.firma !== firma(r)) {
       r.modificatoIl = adesso;
+    } else if (!r.modificatoIl && precedente.modificatoIl) {
+      r.modificatoIl = precedente.modificatoIl; // riscritto uguale: la data di prima non si perde
     }
   });
 
@@ -1985,6 +1991,8 @@ function impegniCalendarioDiOggi(vociRoutine) {
   const r = riepilogoDiOggi();
   if (!r || !Array.isArray(r.impegni)) return [];
   const gia = new Set(vociRoutine.map(v => normalizzaTitolo(v.titolo) + '|' + (v.ora || '')));
+  // Un promemoria a voce senza ora va nel calendario alle 09:00: è lo stesso, non un secondo impegno
+  vociRoutine.filter(v => v.avvisato && !v.ora).forEach(v => gia.add(normalizzaTitolo(v.titolo) + '|09:00'));
   return r.impegni
     .filter(e => e && typeof e.titolo === 'string' && e.titolo.trim())
     .map(e => ({ titolo: e.titolo.trim(), ora: /^\d{2}:\d{2}$/.test(e.ora || '') ? e.ora : null, daCalendario: true }))
@@ -3476,12 +3484,13 @@ function importaDaBackup(backup) {
   if (!confirm(domanda)) return null;
 
   unisciEliminati();
-  scriviJSON(CHIAVE_ALLENAMENTI, allenamenti.concat(nuoviAll));
-  scriviJSON(CHIAVE_PREFERITE, preferite.concat(nuovePref));
-  scriviJSON(CHIAVE_SPESE, spese.concat(nuoveSpese));
-  scriviJSON(CHIAVE_AGENDA, agenda.concat(nuoveVoci));
-  scriviJSON('diarioPesca', diarioPesca.concat(nuoveUscite));
-  scriviJSON(CHIAVE_DIARIO, note.concat(nuoveNote));
+  const daBackup = { importazione: true }; // i record importati tengono la loro data di modifica
+  scriviJSON(CHIAVE_ALLENAMENTI, allenamenti.concat(nuoviAll), daBackup);
+  scriviJSON(CHIAVE_PREFERITE, preferite.concat(nuovePref), daBackup);
+  scriviJSON(CHIAVE_SPESE, spese.concat(nuoveSpese), daBackup);
+  scriviJSON(CHIAVE_AGENDA, agenda.concat(nuoveVoci), daBackup);
+  scriviJSON('diarioPesca', diarioPesca.concat(nuoveUscite), daBackup);
+  scriviJSON(CHIAVE_DIARIO, note.concat(nuoveNote), daBackup);
   aggiornaPalestra();
   mostraPreferite();
   mostraSpese();
@@ -3624,12 +3633,15 @@ function daBase64(testo) {
 
 // ---------- Applicazione di cio che arriva ----------
 // Formato 1 (vecchio, ancora accettato): un solo oggetto { tipo: 'spesa' | 'impegno', ... }
-// Formato 2 (voce multipla): { versione: 2, riepilogo, azioni: [ ... ] }, dove ogni azione e:
+// Formato 2 (voce multipla): { versione: 2, riepilogo, azioni: [ ... ] }, dove ogni azione è:
 //   spesa    { importoEuro, categoria, nota, data, certezza }
-//   impegno  { titolo, data, ora, nota, certezza }
+//   impegno  { titolo, data, ora, nota, certezza, calendario }   calendario: "titolo|GG/MM/AAAA HH:MM",
+//            il Comando Rapido crea l'evento nel calendario e Routine segna l'impegno come avvisato
 //   fatto    { titolo }   segna fatto un impegno ancora aperto dell'agenda
-//   annulla  { cosa }     'spesa' o 'impegno' (l'ultimo arrivato dalla voce), 'tutto' (l'ultimo vocale)
-//   nota     { testo }    cio che Claude non ha capito: va in agenda, segnato da rivedere
+//   annulla  { cosa }     'spesa', 'impegno' o 'diario' (l'ultimo arrivato dalla voce), 'tutto' (l'ultimo vocale)
+//   diario   { testo, data }   nota di diario, trascritta così com'è
+//   nota     { testo }    ciò che Claude non ha capito: va in agenda, segnato da rivedere
+// Le istruzioni per Claude stanno in dati/istruzioni-voce.txt.
 
 const CHIAVE_ULTIMO_VOCALE = 'ultimoVocale'; // cosa ha creato l'ultimo vocale, per poterlo annullare
 
@@ -3786,7 +3798,8 @@ function applicaAnnullaArrivato(dato) {
     } else {
       testo = 'Annullata la nota di diario: ' + accorcia(tolto.testo, 60);
     }
-    return { tipo: 'annullato', testo };
+    // Gli eventi già creati nel calendario non si tolgono da qui: l'avviso in Oggi li elenca
+    return { tipo: 'annullato', testo, daTogliere: cosa === 'impegno' && tolto.avvisato ? [tolto.titolo] : [] };
   }
 
   const ultimo = leggiJSON(CHIAVE_ULTIMO_VOCALE, null);
@@ -3796,13 +3809,19 @@ function applicaAnnullaArrivato(dato) {
   }
   const creati = new Set(ultimo.creati || []);
   const fatti = new Set(ultimo.fatti || []);
+  const daTogliere = leggiAgenda().filter(v => creati.has(v.id) && v.avvisato).map(v => v.titolo);
   scriviJSON(CHIAVE_SPESE, leggiSpese().filter(s => !creati.has(s.id)));
   scriviJSON(CHIAVE_AGENDA, leggiAgenda()
     .filter(v => !creati.has(v.id))
     .map(v => (fatti.has(v.id) ? Object.assign({}, v, { fatto: false, fattoIl: null }) : v)));
   scriviJSON(CHIAVE_DIARIO, leggiDiario().filter(n => !creati.has(n.id)));
   localStorage.removeItem(CHIAVE_ULTIMO_VOCALE);
-  return { tipo: 'annullato', testo: 'Annullato l’ultimo vocale (' + (creati.size + fatti.size) + ' voci).' };
+  return {
+    tipo: 'annullato',
+    testo: 'Annullato l’ultimo vocale (' + (creati.size + fatti.size) + ' voci).' +
+      (daTogliere.length ? ' Da togliere dal calendario: ' + daTogliere.join(', ') + '.' : ''),
+    daTogliere
+  };
 }
 
 function applicaAzione(azione) {
@@ -3852,7 +3871,8 @@ function applicaArrivo(dato) {
 
 // ---------- Lettura della casella ----------
 
-function mostraArrivi(conteggi) {
+// daTogliere: titoli degli impegni annullati che erano già nel calendario (vanno tolti a mano)
+function mostraArrivi(conteggi, daTogliere = []) {
   const voci = [
     ['spesa', ' spesa', ' spese'],
     ['impegno', ' impegno', ' impegni'],
@@ -3863,7 +3883,8 @@ function mostraArrivi(conteggi) {
   ];
   const parti = voci.filter(([k]) => conteggi[k]).map(([k, uno, tanti]) => conteggi[k] + (conteggi[k] === 1 ? uno : tanti));
   if (!parti.length) return;
-  elArriviTesto.textContent = 'Arrivati dalla voce: ' + parti.join(', ') + '.';
+  elArriviTesto.textContent = 'Arrivati dalla voce: ' + parti.join(', ') + '.' +
+    (daTogliere.length ? ' Da togliere dal calendario: ' + daTogliere.join(', ') + '.' : '');
   elArrivi.hidden = false;
 }
 
@@ -3897,6 +3918,7 @@ async function leggiCasella(manuale) {
     // non riesce, al giro dopo il dato non viene inserito due volte
     const fatti = leggiJSON(CHIAVE_ARRIVI_FATTI, []);
     const conteggi = {};
+    const daTogliere = [];
     let scartati = 0;
 
     for (const f of file) {
@@ -3911,6 +3933,7 @@ async function leggiCasella(manuale) {
       if (risultati.length) {
         risultati.forEach(r => {
           conteggi[r.tipo] = (conteggi[r.tipo] || 0) + 1;
+          if (Array.isArray(r.daTogliere)) daTogliere.push(...r.daTogliere);
           registra('voce', 'voce', r.testo);
         });
         fatti.push(f.name);
@@ -3925,7 +3948,7 @@ async function leggiCasella(manuale) {
     aggiornaAgenda();
     mostraSpese();
     aggiornaDiario();
-    mostraArrivi(conteggi);
+    mostraArrivi(conteggi, daTogliere);
 
     if (manuale) {
       statoGithub.textContent = '';

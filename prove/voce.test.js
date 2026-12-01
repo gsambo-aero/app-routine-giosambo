@@ -70,7 +70,10 @@ test('gli esempi delle istruzioni si applicano tutti in Routine senza scarti', a
   const esempi = esempiDelleIstruzioni();
   assert.ok(esempi.length >= 4, 'servono almeno quattro esempi');
   for (const esempio of esempi) {
-    const { amb } = await ambienteConCopia();
+    // Un fatto ha bisogno dell'impegno aperto in agenda; un annulla di qualcosa dettato prima
+    const daSegnare = esempio.azioni.filter(x => x.tipo === 'fatto')
+      .map(x => ({ id: 'f-' + x.titolo, titolo: x.titolo, data: null, ora: null, nota: '', fatto: false, fattoIl: null, fonte: 'mano', daRivedere: false }));
+    const { amb } = await ambienteConCopia({ dati: { agenda: daSegnare } });
     vocale(amb, { tipo: 'spesa', importoEuro: 1, categoria: 'bar', nota: 'per avere qualcosa da annullare' });
     const risultati = amb.finestra.applicaArrivo(esempio);
     assert.equal(risultati.length, esempio.azioni.length, 'esempio non applicato per intero: ' + esempio.riepilogo);
