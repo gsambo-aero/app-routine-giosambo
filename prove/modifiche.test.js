@@ -1,6 +1,6 @@
 // Passo 2: Routine tiene traccia di modifiche e cancellazioni, così Aces può seguirle.
 // Ogni record nuovo o cambiato riceve modificatoIl; ciò che si cancella finisce in "eliminati".
-// Si lanciano dalla cartella dell'app con:  node --test prove/
+// Si lanciano dalla cartella dell'app con:  node --test prove/*.test.js
 
 const test = require('node:test');
 const assert = require('node:assert');

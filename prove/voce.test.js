@@ -1,6 +1,6 @@
 // Passo 4: le istruzioni per Claude stanno in dati/istruzioni-voce.txt (il Comando Rapido le legge da lì),
 // gli impegni con il dato "calendario" arrivano già avvisati, "fatto" a voce scrive la data locale.
-// Si lanciano dalla cartella dell'app con:  node --test prove/
+// Si lanciano dalla cartella dell'app con:  node --test prove/*.test.js
 
 const test = require('node:test');
 const assert = require('node:assert');

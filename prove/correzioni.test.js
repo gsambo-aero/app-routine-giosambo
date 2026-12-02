@@ -1,5 +1,5 @@
 // Correzioni dopo la revisione dei passi 2, 3 e 4.
-// Si lanciano dalla cartella dell'app con:  node --test prove/
+// Si lanciano dalla cartella dell'app con:  node --test prove/*.test.js
 
 const test = require('node:test');
 const assert = require('node:assert');

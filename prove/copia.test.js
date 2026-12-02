@@ -1,7 +1,7 @@
 // Prove della copia automatica di Routine verso il repository dei dati.
 // Caricano app.js così com'è dentro un browser finto, con un GitHub finto:
 // nessuna rete vera, nessuna chiave vera.
-// Si lanciano dalla cartella dell'app con:  node --test prove/
+// Si lanciano dalla cartella dell'app con:  node --test prove/*.test.js
 
 const test = require('node:test');
 const assert = require('node:assert');

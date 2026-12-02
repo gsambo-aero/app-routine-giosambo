@@ -1,6 +1,6 @@
 // Passo 3: il diario. Le note arrivano dalla voce o si scrivono a mano in Oggi,
 // stanno nell'elenco "diario" e vanno ad Aces con la copia automatica.
-// Si lanciano dalla cartella dell'app con:  node --test prove/
+// Si lanciano dalla cartella dell'app con:  node --test prove/*.test.js
 
 const test = require('node:test');
 const assert = require('node:assert');

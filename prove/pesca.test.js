@@ -1,5 +1,5 @@
 // Diario della pesca: le condizioni di un'uscita non si perdono quando la modifichi.
-// Si lanciano dalla cartella dell'app con:  node --test prove/
+// Si lanciano dalla cartella dell'app con:  node --test prove/*.test.js
 
 const test = require('node:test');
 const assert = require('node:assert');

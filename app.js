@@ -4491,7 +4491,7 @@ async function inviaSalvati() {
     const byte = new TextEncoder().encode(corpo);
     let binario = '';
     byte.forEach(b => { binario += String.fromCharCode(b); });
-    await chiamaGitHub('/contents/' + FILE_LAVORO_SALVATI, {
+    const scritto = await chiamaGitHub('/contents/' + FILE_LAVORO_SALVATI, {
       method: 'PUT',
       body: JSON.stringify({
         message: 'routine: annunci salvati (' + salvati.length + ')',
@@ -4499,6 +4499,8 @@ async function inviaSalvati() {
         ...(attuale && attuale.sha ? { sha: attuale.sha } : {})
       })
     });
+    // Un 404 qui vuol dire che la chiave non arriva al repository: gli annunci restano da inviare
+    if (!scritto) throw new Error(ERRORE_REPO_NON_TROVATO);
     localStorage.removeItem(CHIAVE_LAVORO_DA_INVIARE);
   } catch (errore) {
     registra('errore', 'lavoro', 'Annunci salvati non inviati: ' + (errore.message || 'errore sconosciuto'));
