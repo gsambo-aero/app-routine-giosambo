@@ -3641,7 +3641,8 @@ function daBase64(testo) {
 //   annulla  { cosa }     'spesa', 'impegno' o 'diario' (l'ultimo arrivato dalla voce), 'tutto' (l'ultimo vocale)
 //   diario   { testo, data }   nota di diario, trascritta così com'è
 //   nota     { testo }    ciò che Claude non ha capito: va in agenda, segnato da rivedere
-// Le istruzioni per Claude stanno in dati/istruzioni-voce.txt.
+// In testa c'è anche calendario: [ ... ], gli stessi testi degli impegni, per il ciclo del Comando Rapido
+// (Routine non lo usa). Le istruzioni per Claude stanno in dati/istruzioni-voce.txt.
 
 const CHIAVE_ULTIMO_VOCALE = 'ultimoVocale'; // cosa ha creato l'ultimo vocale, per poterlo annullare
 

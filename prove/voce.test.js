@@ -87,3 +87,10 @@ test('il dato calendario degli esempi ha il formato che Routine Calendario accet
   assert.ok(calendari.length >= 2);
   calendari.forEach(c => assert.match(c, /^[^|]+\|\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}$/));
 });
+
+test('ogni esempio ha in testa l elenco calendario per il Comando Rapido, uguale ai calendari degli impegni', () => {
+  esempiDelleIstruzioni().forEach(e => {
+    assert.ok(Array.isArray(e.calendario), 'manca l\'elenco calendario in testa: ' + e.riepilogo);
+    assert.deepEqual(e.calendario, e.azioni.filter(a => a.calendario).map(a => a.calendario), e.riepilogo);
+  });
+});
