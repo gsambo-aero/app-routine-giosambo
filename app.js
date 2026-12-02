@@ -5359,8 +5359,21 @@ function condizioniUscita(spot, t) {
     fattori: fattori.f,
     marea: i.marea ? { h: Math.round(i.marea.h), v: Math.round(i.marea.v * 10) / 10, montante: i.marea.montante } : null,
     onda: i.hs, acqua: i.sst, pressione: i.pressione, tendenza3h: i.d3, vento: i.vento, dirVento: i.dirVento,
-    luna: Math.round(i.luna.illuminata * 100) / 100, meteoDisponibile: !!meteo
+    luna: Math.round(i.luna.illuminata * 100) / 100,
+    // Il meteo in memoria copre solo da 3 giorni fa a 3 giorni avanti: fuori da li non c'e
+    meteoDisponibile: i.pressione !== null || i.vento !== null || i.hs !== null,
+    calcolateIl: new Date().toISOString()
   };
+}
+
+// Le condizioni di un'uscita si fissano quando la registri. In modifica restano quelle salvate,
+// a meno che cambino spot o orari: solo allora si ricalcolano (e il meteo vale solo se copre quell'ora).
+function condizioniPerUscita(precedente, spot, inizio, fine) {
+  const uguali = precedente && precedente.condizioni && precedente.spot === spot.id &&
+    new Date(precedente.inizio).getTime() === inizio.getTime() &&
+    new Date(precedente.fine).getTime() === fine.getTime();
+  if (uguali) return precedente.condizioni;
+  return condizioniUscita(spot, (inizio.getTime() + fine.getTime()) / 2);
 }
 
 formUscita.addEventListener('submit', evento => {
@@ -5383,7 +5396,7 @@ formUscita.addEventListener('submit', evento => {
     acqua: formUscita.querySelector('input[name="uscita-acqua"]:checked').value,
     artificiale: document.getElementById('uscita-artificiale').value.trim().slice(0, 60),
     nota: document.getElementById('uscita-nota').value.trim().slice(0, 200),
-    condizioni: condizioniUscita(spot, (inizio.getTime() + fine.getTime()) / 2)
+    condizioni: condizioniPerUscita(uscitaInModifica, spot, inizio, fine)
   };
   const diario = leggiJSON(CHIAVE_DIARIO_PESCA, []).filter(u => u.id !== uscita.id);
   diario.push(uscita);
